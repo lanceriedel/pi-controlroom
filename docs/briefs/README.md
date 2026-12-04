@@ -10,6 +10,7 @@ Newest first; the last 8 are shown, older briefs are folded below.
 
 | Brief | Stream | Needs external resources? |
 |---|---|---|
+| [023-voice-mode](023-voice-mode.md) | Voice mode (macOS): `controlroom voice on/off/status/test`, packaged `controlroom-speak` (proxy TTS), spoken replies + round summaries | Shopify proxy TTS; afplay |
 | [022-portfolio-doc](022-portfolio-doc.md) | Exec-level portfolio of all ten control-room projects: table + per-project what/why/status/demos/results/learnings/next | reads nine local repos |
 | [021-talk-edit](021-talk-edit.md) | Presentation editor pass: one idea per slide, takeaway lines, rewrite lancedocs/verification/Torrent/costs/future slides, rebuild | npx marp-cli |
 | [020-talk-deck](020-talk-deck.md) | Lance's ~25-min talk for ~50 engineers: 18 Marp slides + speaker notes, real captures, sources per number | npx marp-cli |

@@ -4,6 +4,7 @@
 ## Workers
 | pane | agent | brief | state | result |
 |---|---|---|---|---|
+| wC:pX | voice-mode | 023-voice-mode | working | — |
 
 ## Notes
 - 11-24 12:02 — flush at 75 %: D033 mode-switch-is-a-command, L049 wide-tables-lancedocs-not-gdoc; L042→L047. Next wake A049 12:58 (2h round; drop to daily if idle). Open for Lance: pi-host inputs (017); slide 18 Tobi-workstations words.
