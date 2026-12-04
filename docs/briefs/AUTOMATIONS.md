@@ -47,4 +47,4 @@ Kinds: `watch <agent>` (worker finished/blocked/stuck) · `play` (end a pause) �
 | A053 | wake | cancelled | 2026-12-07 08:00 | weekdays 08:00 | 8 | yes | round: integrate DONE workers, controlroom land, update STATUS.md; daily while idle — re-arm 2h when work launches | wake 11-24 14:59 · cancelled 12-04 12:58 |
 | A054 | watch voice-mode | fired | — | — | 1 | no | integrate 023-voice-mode when DONE | launch 12-04 12:58 |
 | A055 | wake | armed | 2026-12-04 14:58 | every 2h | 0 | yes | round: integrate DONE workers, controlroom land, update STATUS.md; this wake repeats every 2h — cancel it only when arming a replacement | wake 12-04 12:58 |
-| A056 | watch-path docs/briefs/results/023-voice-mode.md | armed | — | on-change | 2 | yes | 023 result changed: if it contains DONE 023, land it, tell gs-controller (wD:p1) the commit, and tell Lance | watch-path 12-04 12:58 |
+| A056 | watch-path docs/briefs/results/023-voice-mode.md | cancelled | — | on-change | 2 | yes | 023 result changed: if it contains DONE 023, land it, tell gs-controller (wD:p1) the commit, and tell Lance | watch-path 12-04 12:58 · cancelled 12-04 13:13 |
