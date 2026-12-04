@@ -4,7 +4,6 @@
 ## Workers
 | pane | agent | brief | state | result |
 |---|---|---|---|---|
-| wC:pX | voice-mode | 023-voice-mode | working | — |
 
 ## Notes
 - 11-24 12:02 — flush at 75 %: D033 mode-switch-is-a-command, L049 wide-tables-lancedocs-not-gdoc; L042→L047. Next wake A049 12:58 (2h round; drop to daily if idle). Open for Lance: pi-host inputs (017); slide 18 Tobi-workstations words.
@@ -60,6 +59,7 @@ Results land in `docs/briefs/results/`; chat is ephemeral, files are the memory.
 ## Landed
 | when | brief | worker | result | one-liner |
 |---|---|---|---|---|
+| 12-04 | 023-voice-mode | voice-mode | [results/023-voice-mode.md](results/023-voice-mode.md) | `controlroom voice on/off/status/test`, `controlroom-speak` (proxy TTS, macOS), spoken replies + round summaries via prompts; tests/voice.sh · judge: ACCEPT WITH NOTES |
 | 11-24 | 022-portfolio-doc | portfolio-doc | [results/022-portfolio-doc.md](results/022-portfolio-doc.md) | docs/portfolio-2026-11.{md,html}: 10 rooms, summary table + per-project sections, cross-project learnings · judge: ACCEPT WITH NOTES |
 | 11-23 | 021-talk-edit | talk-edit | [results/021-talk-edit.md](results/021-talk-edit.md) | editor pass: claim titles, takeaway lines, lancedocs/verification/Torrent/costs/future rebuilt, 19 + 2 backup slides; Slides + notes Doc updated · judge: ACCEPT WITH NOTES |
 | 11-23 | 020-talk-deck | talk-deck | [results/020-talk-deck.md](results/020-talk-deck.md) | docs/talks/controlroom-talk/{deck.md,html,pdf,notes.md}; 18 slides, sources per number; slide 17 has [Open — Lance] for Tobi's workstations · judge: ACCEPT WITH NOTES |

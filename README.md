@@ -39,7 +39,8 @@ herdr integration install pi && herdr integration status      # pi must show as 
 ```bash
 pi install git:github.com/lanceriedel/pi-controlroom
 P=~/.pi/agent/git/github.com/lanceriedel/pi-controlroom
-mkdir -p ~/.local/bin && ln -sf "$P/bin/controlroom" "$P/bin/controlroom-pager" "$P/bin/controlroom-md2html" "$P/bin/controlroom-pages" "$P/bin/controlroom-check-lib" ~/.local/bin/
+mkdir -p ~/.local/bin && ln -sf "$P/bin/controlroom" "$P/bin/controlroom-pager" "$P/bin/controlroom-md2html" "$P/bin/controlroom-pages" "$P/bin/controlroom-check-lib" "$P/bin/controlroom-speak" ~/.local/bin/
+# optional, macOS voice mode: ln -s "$P/bin/controlroom-speak" ~/bin/speak   (skip if you already have a ~/bin/speak that isn't ours)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc; echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc;; esac
 controlroom 2>&1 | head -3     # prints usage → installed
 ```
@@ -159,6 +160,9 @@ Budget: 40 active decisions / 30 lessons; `memory` and the strip's `MEMORY` line
 
 ### Durability: memory · tick · automations · dream · compaction flush
 Five pieces that let the control room survive sleep, Herdr restarts and context compaction — all file-based, designed in [`docs/design/durable-controlroom.md`](docs/design/durable-controlroom.md): **memory** (above), the **tick** (launchd, every 60 s), **automations** (rows the tick fires), **dream** (propose-only), and the **compaction flush** — the only pi extension in this package (`extensions/controlroom.ts`, loaded via `package.json` `pi.extensions`; `/reload` picks it up in a running pi). In the controller's pane only (`HERDR_ENV=1`, `docs/briefs/memory/` present, `HERDR_PANE_ID` = `logs/.controller`): when context crosses **75 %** it queues one follow-up — *“[controlroom · flush] … record every decision/lesson not yet in memory, update STATUS.md, note your next wake. Then reply `/compact`”* — and when the controller answers with a `/compact` line it runs pi's **default** compaction (the summary is never replaced, nothing is injected into the system prompt). Every compaction is logged (`logs/agents.log`, `logs/.compactions`), **`/flush`** asks for the same flush on demand, and the extension writes `logs/.ext-alive` so the tick knows it is there. **Without the extension** the tick does the same from the session jsonl: a one-shot `flush` row at ≥ 75 % ctx and a `post-compaction` row (*“Re-run Boot …”*) when the compaction count rises — both ordinary `AUTOMATIONS.md` rows (`prompt? yes`, `source: tick`), never twice for one crossing (`logs/.flush-requested` is the shared guard). Detail view shows `CTX  controller ctx 18% · compactions 0 · flushed 14:22 · extension alive`.
+
+### Voice mode (macOS, 023)
+`controlroom voice on` makes the controller **speak every reply** (and still print it) — for dictating with macOS speech-to-text and listening back. Neural voices via the Shopify TTS proxy (`tts-1-hd`), **never macOS `say`**; Darwin-only by design. The CLI writes `voice: on` to this room's `docs/status/flags`, then prompts the controller with the spoken-text rules (short plain sentences, no markdown/paths/IDs, ≤ ~120 words, state first, status updates end with the next check-in) — it confirms by speaking a sentence; `voice off` (or *"back to keyboard"*) prompts it to stop. While on, every round wake ends with *"speak the one-line summary with controlroom-speak"* and the extension re-injects a one-line reminder after each compaction. `controlroom voice status` → `voice: on · voice: onyx · key: present · cache: 22 files, 13.9 MB · platform: ok` (the key is never printed); `voice test` speaks one sentence and logs it; `--voice nova` picks a voice (`alloy echo fable onyx nova shimmer ash sage coral`, stored globally in `~/.config/controlroom/voice`). The speaker is **`bin/controlroom-speak`**: ≤ 1,500-char sentence-boundary chunks, mp3 cache in `~/.cache/speak/`, `afplay`; `--no-play`, `--debug`, `--chunks`/`--key` for tests (`tests/voice.sh`, 33 checks, no network). Phrases the controller understands: *voice on* · *voice off* · *back to keyboard* · *read it to me* · *switch to <voice>*.
 
 ---
 
@@ -410,6 +414,7 @@ back → verified on the laptop — took about **65 s**.
 | `controlroom promote P### [P### …] \| --all [--kind D\|L]` | turn a P-line into a `D`/`L` line through `decide`/`lesson` (same source, same slug); `[D]`/`[L]` tag at the start of the one-liner picks the file, `--kind` overrides the tag for named IDs; with `--all` it is a filter (and the default for untagged lines); the P-line is struck `promoted-as D010`; refuses a slug already in memory |
 | `controlroom reject P### [reason]` | strike the P-line `rejected: reason` and copy it to `memory/archive/YYYY-MM.md` |
 | `controlroom status-page [--publish] [--snapshot] [--cost] [--quiet]` | render `docs/status/latest.{md,html}` from `STATUS.md` + `health` + your `docs/status/preamble.md` (brief numbers → GitHub links); `--publish` commits **only** `docs/status/**` + `docs/.nojekyll` + `docs/index.html`, pushes, enables GitHub Pages if off, runs `docs/status/publishers.sh`, one line in `logs/publish.log`. `launch` and `land` call it in the background (015) |
+| `controlroom voice on\|off\|status\|test [--voice <name>]` | (023, macOS) per-room voice mode flag in `docs/status/flags` + global voice name; `on`/`off` prompt the controller with the spoken-text rules / "stop speaking"; `status` one line (key: present\|absent, never the key); `test` speaks one sentence → `agents.log`. TTS via `controlroom-speak` (never `say`) |
 | `controlroom event <kind> [arg]` | one `[time] kind — arg` line in `logs/agents.log` (called by the extension and the tick): `flush-requested <pct>` also writes `logs/.flush-requested` + one toast per crossing; `compaction <tokensBefore>` also bumps `logs/.compactions` `{count,last}`; `ext-error <msg>` |
 | `/flush` (in the controller's pi) | extension command: send the flush request now (`controlroom memory` → `decide`/`lesson` what's missing → STATUS.md → reply `/compact`) |
 
@@ -460,7 +465,8 @@ bin/controlroom              the CLI (bash)
 bin/controlroom-pager        the status strip (python3, curses)
 bin/controlroom-md2html      Markdown → HTML for the status page (python3 stdlib, vendored from lookbook-research)
 bin/controlroom-pages        publish rendered status files to GitHub Pages via an orphan `gh-pages` branch (one force-pushed commit; nothing lands in the source branch) — see "Status page"
-extensions/controlroom.ts    the compaction-flush extension (pi 1.4.0 API; loaded via package.json `pi.extensions`)
+bin/controlroom-speak        (023) neural TTS for voice mode — Shopify proxy, chunked + cached, `afplay`; macOS only, never `say`
+extensions/controlroom.ts    the compaction-flush extension (pi 1.4.0 API; 023 post-compaction voice reminder on the 1.7.0 API; loaded via package.json `pi.extensions`)
 docs/design/durable-controlroom.md   the durability design (memory · tick · automations · dream · compaction)
 docs/remote-host.md                  worker-host setup checklist (second machine)
 docs/two-controller-protocol.md      two rooms, one repo: host tags · modes · HANDOFF · conflict rule · sync

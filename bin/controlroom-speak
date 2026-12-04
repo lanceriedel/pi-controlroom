@@ -1,0 +1,96 @@
+#!/bin/bash
+# controlroom-speak — (023) neural TTS for the control room, macOS only. Never the macOS `say` voices (they sound like a computer).
+#
+#   controlroom-speak [-v <voice>] [--no-play] [--debug] [--cache-dir D] "text…"      speak the args
+#   controlroom-speak [-v <voice>] … < file                                          speak stdin
+#   controlroom-speak --chunks  < file        print the chunk lengths (pure, no network — sentence-boundary chunks ≤ 1,500 chars)
+#   controlroom-speak --key [-v voice] "text" print the 16-hex cache key for voice+text (pure)
+#   controlroom-speak --voices                the proxy's voice names (verified against the proxy's own error list)
+#
+# Text → POST {"model":"tts-1-hd","voice":V,"input":chunk} to the Shopify proxy (`https://proxy.shopify.ai/v1/audio/speech`, bearer
+# $TTS_API_KEY or $PI_PROXY_API_KEY — the same key pi uses; never printed) → mp3 cached at <cache>/<sha1(voice|chunk)[:16]>.mp3 → afplay.
+# Voice: -v → $SPEAK_VOICE → ~/.config/controlroom/voice → onyx. Cache: --cache-dir → $CONTROLROOM_SPEAK_CACHE → ~/.cache/speak.
+# --no-play: fetch (or hit the cache) and print one mp3 path per chunk; nothing is played (tests, scripts).
+# --debug: one line per chunk on stderr: `speak: chunk i/n <key> cache hit|miss …` (the `voice test` proof line).
+# CONTROLROOM_SPEAK_TEST=1: no platform/key check and no network — a cache miss writes the chunk text to the cache path instead of an mp3.
+# Exit: 0 ok · 2 usage · 3 not macOS / no afplay / no key (one-line reason on stderr) · 4 the proxy returned no audio.
+# Install: `ln -s "$(pwd)/bin/controlroom-speak" ~/.local/bin/controlroom-speak` next to `controlroom` (README); `ln -s … ~/bin/speak` is optional.
+set -u
+URL=${CONTROLROOM_TTS_URL:-https://proxy.shopify.ai/v1/audio/speech}; MODEL=${CONTROLROOM_TTS_MODEL:-tts-1-hd}; LIMIT=1500
+VOICES="alloy echo fable onyx nova shimmer ash sage coral"   # the proxy's enum (2026-12-04: "Input should be 'nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage' or 'coral'")
+TEST=${CONTROLROOM_SPEAK_TEST:-0}
+
+# ---- pure functions (tested by tests/voice.sh) ----
+speak_chunks(){   # stdin text → chunks ≤ LIMIT chars, split on sentence ends (. ! ?), one per line (newlines inside a chunk become spaces); a single over-long sentence is hard-split at the last space before LIMIT
+  SPEAK_LIMIT="$LIMIT" python3 -c '
+import re,sys
+L=int(sys.argv[1]); t=re.sub(r"\s+"," ",sys.stdin.read()).strip(); out=[]; cur=""
+def push(s):
+    global cur
+    if len(cur)+len(s)+(1 if cur else 0) > L and cur: out.append(cur); cur=""
+    cur=(cur+" "+s).strip()
+for s in re.split(r"(?<=[.!?])\s+", t):
+    while len(s) > L:   # hard split: last space before the limit, else at the limit
+        cut=s.rfind(" ",0,L); cut=cut if cut>0 else L
+        push(s[:cut].strip()); s=s[cut:].strip()
+    if s: push(s)
+if cur: out.append(cur)
+sys.stdout.write("\n".join(out)+("\n" if out else ""))
+' "$LIMIT"
+}
+speak_key(){   # speak_key <voice> <chunk> → 16 hex chars; stable for the same voice+text, different across voices
+  printf '%s|%s' "$1" "$2" | { command -v shasum >/dev/null 2>&1 && shasum || sha1sum; } | cut -c1-16
+}
+
+# ---- args ----
+VOICE=""; PLAY=1; DEBUG=0; CACHE=${CONTROLROOM_SPEAK_CACHE:-$HOME/.cache/speak}; MODE=speak
+while [ $# -gt 0 ]; do case "$1" in
+  -v|--voice) VOICE=${2:-}; shift 2;;
+  --no-play) PLAY=0; shift;;
+  --debug) DEBUG=1; shift;;
+  --cache-dir) CACHE=${2:-}; shift 2;;
+  --chunks) MODE=chunks; shift;;
+  --key) MODE=key; shift;;
+  --voices) echo "$VOICES"; exit 0;;
+  -h|--help) sed -n '2,/^set -u/{/^set -u/!p;}' "$0"; exit 0;;
+  --) shift; break;;
+  -*) echo "controlroom-speak: unknown flag $1" >&2; exit 2;;
+  *) break;;
+esac; done
+[ -n "$VOICE" ] || VOICE=${SPEAK_VOICE:-$(cat "$HOME/.config/controlroom/voice" 2>/dev/null || echo onyx)}
+VOICE=$(printf '%s' "$VOICE" | tr -d ' \n')
+
+if [ "$MODE" = chunks ]; then speak_chunks | awk '{print length($0)}'; exit 0; fi
+TEXT="${*:-}"; [ -n "$TEXT" ] || TEXT=$(cat)
+if [ "$MODE" = key ]; then speak_key "$VOICE" "$TEXT"; exit 0; fi
+[ -n "$(printf '%s' "$TEXT" | tr -d ' \n\t')" ] || { echo "controlroom-speak: nothing to say (args or stdin)" >&2; exit 2; }
+
+# ---- platform / key gate (exit 3 with one reason) ----
+if [ "$TEST" != 1 ]; then
+  [ "$(uname -s 2>/dev/null)" = Darwin ] || { echo "controlroom-speak: not macOS ($(uname -s 2>/dev/null)) — voice mode is Darwin-only" >&2; exit 3; }
+  [ "$PLAY" = 0 ] || command -v afplay >/dev/null 2>&1 || { echo "controlroom-speak: no afplay on PATH" >&2; exit 3; }
+  KEY="${TTS_API_KEY:-${PI_PROXY_API_KEY:-}}"; [ -n "$KEY" ] || { echo "controlroom-speak: no PI_PROXY_API_KEY (or TTS_API_KEY) in the environment" >&2; exit 3; }
+else KEY=""; fi
+case " $VOICES " in *" $VOICE "*) ;; *) echo "controlroom-speak: voice '$VOICE' is not one of: $VOICES" >&2; exit 2;; esac
+mkdir -p "$CACHE" || { echo "controlroom-speak: cannot create cache dir $CACHE" >&2; exit 2; }
+
+# ---- speak ----
+rc=0; i=0; n=$(printf '%s' "$TEXT" | speak_chunks | grep -c .)
+printf '%s' "$TEXT" | speak_chunks | while IFS= read -r c; do
+  [ -n "$c" ] || continue; i=$((i+1)); h=$(speak_key "$VOICE" "$c"); f="$CACHE/$h.mp3"
+  if [ -s "$f" ]; then [ "$DEBUG" = 1 ] && echo "speak: chunk $i/$n $h cache hit ($(wc -c <"$f" | tr -d ' ') B, voice $VOICE)" >&2
+  else
+    if [ "$TEST" = 1 ]; then printf '%s' "$c" > "$f"; [ "$DEBUG" = 1 ] && echo "speak: chunk $i/$n $h cache miss → test write (${#c} chars, voice $VOICE)" >&2
+    else
+      body=$(python3 -c 'import json,sys; print(json.dumps({"model":sys.argv[1],"voice":sys.argv[2],"input":sys.argv[3]}))' "$MODEL" "$VOICE" "$c")
+      t0=$(date +%s); curl -s -m 90 -X POST "$URL" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$body" -o "$f.tmp"; crc=$?
+      if [ $crc -ne 0 ] || [ ! -s "$f.tmp" ] || [ "$(head -c 1 "$f.tmp")" = "{" ]; then   # curl failed, empty, or a JSON error body (never an mp3)
+        why=$( [ -s "$f.tmp" ] && head -c 200 "$f.tmp" | tr '\n' ' ' | sed 's/[[:space:]]\{2,\}/ /g' || echo "curl rc=$crc" )
+        rm -f "$f.tmp"; echo "controlroom-speak: chunk $i/$n — proxy returned no audio: $why" >&2; exit 4
+      fi
+      mv "$f.tmp" "$f"; [ "$DEBUG" = 1 ] && echo "speak: chunk $i/$n $h cache miss → fetched $(wc -c <"$f" | tr -d ' ') B in $(( $(date +%s) - t0 )) s (${#c} chars, voice $VOICE)" >&2
+    fi
+  fi
+  if [ "$PLAY" = 1 ]; then afplay "$f" || echo "controlroom-speak: afplay failed on $f" >&2; else echo "$f"; fi
+done; rc=$?
+exit $rc

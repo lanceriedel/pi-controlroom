@@ -2,6 +2,9 @@
 // Active only in the controller's pane (HERDR_ENV=1, docs/briefs/memory/ under cwd, HERDR_PANE_ID == logs/.controller,
 // and — when herdr knows the pane's session — that session file is ours, so a hidden subagent inheriting HERDR_PANE_ID stays inactive).
 // No LLM call here: at 75 % context it queues one follow-up asking the controller to flush; compaction is pi's default.
+// (023) voice mode: after a compaction, when this room's docs/status/flags says `voice: on`, one reminder is queued for the next turn (pi 1.7.0
+// docs/extensions.md: `session_compact` + `pi.sendMessage(..., { deliverAs: "nextTurn" })` — rides along with the tick's post-compaction wake, no extra turn).
+// Reply post-processing (speaking the assistant text from `turn_end`/`agent_end`) is deliberately NOT done: the spoken form is a short rewrite only the model can write.
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -22,6 +25,8 @@ export default function (pi: ExtensionAPI) {
 	const COOLDOWN_MS = 30 * 60_000;
 	let root = "";
 	let sessionFile = "";
+	const voiceOn = () => { try { return /^voice:\s*on\s*$/m.test(readFileSync(join(root, "docs/status/flags"), "utf8")); } catch { return false; } }; // (023) same predicate as the CLI's voice_on()
+	const VOICE_REMINDER = "[controlroom · voice] Voice mode is still ON for this room (controlroom voice status): after each reply, run controlroom-speak with the short spoken form — plain sentences, no markdown/paths/IDs, under about 120 words, state first then what you need, status updates end with the next check-in time. `controlroom voice off` or \"back to keyboard\" ends it.";
 	const marker = () => join(root, "logs/.flush-requested"); // shared guard with the tick's shell fallback (§7.4); written by `controlroom event flush-requested`
 	const event = (kind: string, ...arg: string[]) => pi.exec("controlroom", ["event", kind, ...arg], { cwd: root, timeout: 10_000 });
 	const guard = async (name: string, fn: () => void | Promise<void>) => {
@@ -85,6 +90,12 @@ export default function (pi: ExtensionAPI) {
 		clear(); // (012) a compaction by any route (ours, typed, auto) closes the pending request
 		await event("compaction", String(e.preparation.tokensBefore));
 	})); // returns nothing → pi's default compaction
+
+	pi.on("session_compact", (_e, _ctx) => guard("session_compact", async () => { // (023) the summary may not carry the voice rules — re-inject one line so speaking survives compaction
+		if (!active || !voiceOn()) return;
+		pi.sendMessage({ customType: "controlroom-voice", content: VOICE_REMINDER, display: true }, { deliverAs: "nextTurn" }); // queued for the next user prompt (the tick's post-compaction wake); never starts a turn by itself
+		await event("voice-reminder", "post-compaction");
+	}));
 
 	pi.registerCommand("flush", {
 		description: "controlroom: ask the controller to flush decisions/lessons to memory now (then /compact)",

@@ -25,6 +25,7 @@
 #   controlroom check <NNN|brief|agent> [--json]   (018) run the brief's `## Acceptance` ```sh block + default checks (result · DONE NNN · ## Deviations · read-only: unchanged) + write-scope (`writes:` globs vs git status); exit 0 pass · 1 fail · 2 no brief. `land` refuses failing rows (`land --force` lands with a note)
 #   controlroom judge <NNN|brief|agent> [--model id] [--here] [--json]   (019) LLM completion gate: grades the result against the brief (requirement · source · PASS/PARTIAL/FAIL/N-A · quoted evidence) → results/NNN-judge.md; `land` runs it after `check` (advisory; a `must:` FAIL refuses, `land --force`; `--no-judge` / D-line `judge-off` skip)
 #   controlroom steer <agent> "<text>"   (018) prompt a working agent and demand `ACK S###`; the tick toasts once if the ACK is missing after 10 min; steering a `done` agent logs `steer after DONE`
+#   controlroom voice on|off|status|test [--voice <name>]   (023) macOS voice mode: `voice: on|off` in docs/status/flags (per room) · global voice in ~/.config/controlroom/voice · `on`/`off` prompt the controller with the spoken-text rules / "stop speaking" · round wakes add "speak the one-line summary" · `test` speaks one sentence (cache miss → hit on stderr). TTS = `controlroom-speak` (Shopify proxy, never `say`)
 set -u
 CMD=${1:-help}; shift || true
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -237,6 +238,11 @@ def save_cache(c):
 # ---- automations (006) ----  wake / watch-path / cancel + prompting the controller (§2.3 §2.5); state outside the table lives in logs/.tick-state.json
 TODAY=NOW.strftime("%Y-%m-%d"); UNIT={"s":1,"m":60,"h":3600,"d":86400}
 RULES="Rules: files first (STATUS.md, results/, logs/agents.log). Do the round, update STATUS.md, record any decision/lesson with controlroom decide|lesson --from …, then end with one line: what you did and which automation wakes you next (controlroom automations)."
+def voice_on():   # (023) this room's voice flag: a `voice: on` line in docs/status/flags (written by `controlroom voice on|off`)
+    try: return bool(re.search(r"^voice:\s*on\s*$",open(os.path.join(ROOT,"docs/status/flags")).read(),re.M))
+    except Exception: return False
+VOICE_TAIL=" Then speak the one-line summary with controlroom-speak (plain sentences, no paths or IDs)."   # (023) appended to wake/round/post-compaction prompts while voice is on; reconciliation logic unchanged
+def rules(): return RULES+(VOICE_TAIL if voice_on() else "")
 def die(m): print(m,file=sys.stderr); sys.exit(1)
 _ST={}   # (012) one in-memory copy per process so add_row's next_id and the tick's bookkeeping save together
 def load_state():
@@ -357,6 +363,8 @@ FLUSH_PCT=int(os.environ.get("CONTROLROOM_FLUSH_PCT",75)); FLUSHED=os.path.join(
 FLUSH_TEXT="[controlroom · flush] Context at %d%% (threshold %d%%). Before compaction: run `controlroom memory`, then record every decision/lesson from this session that is not yet there (controlroom decide|lesson --from <file>), update STATUS.md, note your next wake. Then reply `/compact`."
 ROUND="round: integrate DONE workers, controlroom land, update STATUS.md; this wake repeats every 2h — cancel it only when arming a replacement"   # (012) the standing round wake (init / Boot)
 POST_TEXT=f"[controlroom · post-compaction] Your context was just compacted. Re-run Boot (STATUS.md, controlroom memory, automations). Record anything the summary mentions that memory lacks. If `controlroom automations` shows no armed recurring round wake, arm it: controlroom wake 2h \"{ROUND}\" --repeat \"every 2h\" --prompt"
+VOICE_RULES="""[controlroom · voice] Voice mode is ON for this room (controlroom voice status). The human dictates with macOS speech-to-text; you speak every reply back through the Mac's speaker AND print the text as usual. How: at the end of each reply run `controlroom-speak "<spoken text>"` from bash (neural TTS via the proxy; never macOS `say`). What to speak: a short spoken form of the reply — plain sentences, no markdown, no bullet symbols, no file paths, URLs or IDs unless asked; numbers in words where natural (about one and a half dollars, fifty out of fifty); under about 120 words unless a full report is asked for (the detail stays in the printed text). Lead with the answer or the state, then what you need from the human. End status updates with the next scheduled check-in time. If the dictated message is cut off or ambiguous, say so briefly and ask the one question needed. Long reports ("read me the status"): short sentences, one idea per sentence, first / second / third instead of lists, each decision you need as its own numbered sentence. Keep doing this while `controlroom voice status` says on. Confirm by speaking one sentence now."""   # (023) sent by `controlroom voice on`; SKILL.md "Voice mode (macOS)" carries the same rules
+VOICE_OFF="[controlroom · voice] Voice mode is OFF for this room — stop speaking; print replies only. (Say nothing aloud for this message.)"
 def event(kind,arg="",src="ext"):   # one line in agents.log; compaction → .compactions {count,last}; flush-requested → marker + ONE toast per crossing
     os.makedirs(LOGS,exist_ok=True)
     if kind=="compaction":
@@ -385,7 +393,7 @@ def comp_step(rows,st,cache,dry,acts,changed):   # controller only: (1) ctx ≥ 
     n=s.get("compactions",0); key="jsonl"   # (012) one source: pi writes a `compaction` entry however it was triggered; switching sources with the heartbeat re-fired old compactions (found by the 012 dry-run)
     if fs.get(key) is None or n<fs[key]: fs[key]=n   # first sight (or counter reset): baseline, don't fire for history
     elif n>fs[key]:
-        fs[key]=n; r=add_row(rows,"post-compaction",POST_TEXT,f"tick {stamp()}",prompt="yes",nxt=fmt(NOW),repeat="once"); changed.append(True); acts.append(f"{r['id']} armed post-compaction (compactions {fs[key]} via {key})")
+        fs[key]=n; r=add_row(rows,"post-compaction",POST_TEXT+(VOICE_TAIL if voice_on() else ""),f"tick {stamp()}",prompt="yes",nxt=fmt(NOW),repeat="once"); changed.append(True); acts.append(f"{r['id']} armed post-compaction (compactions {fs[key]} via {key})")   # (023) voice tail when the flag is on
 _MS={}
 def window(model):
     if not _MS:   # (008) real contextWindow per model id from pi's models-store (claude-fable-5-1 = 1M, not the 200k default)
@@ -482,7 +490,7 @@ def tick_pass(dry):
             return
         if r["prompt"]=="yes" and capped and not any(a.startswith("just-woke deferral cap") for a in acts): acts.append(f"just-woke deferral cap ({dfr} consecutive) reached → firing prompts anyway"); st["deferred"]=0
         if r["prompt"]=="yes":
-            res=prompt_controller(r["id"],text+("" if k in ("flush","post-compaction") else "\n"+RULES),st,dry,cap=k not in ("flush","post-compaction"))   # (008) flush texts are self-contained · (012) 011 #6: flush rows bypass the 6/h cap
+            res=prompt_controller(r["id"],text+("" if k in ("flush","post-compaction") else "\n"+rules()),st,dry,cap=k not in ("flush","post-compaction"))   # (008) flush texts are self-contained · (012) 011 #6: flush rows bypass the 6/h cap
             if res in ("blocked","backlog"):
                 if st.setdefault("waiting",{}).get(r["id"])!=res: acts.append(f"{r['id']} {k} due → {res}, retrying each tick"); st["waiting"][r["id"]]=res
                 return
@@ -500,7 +508,7 @@ def tick_pass(dry):
     held=[r for r in rows if r["state"]=="held" and is_auto(r)]
     if held and paused is None:   # (006) §4 play: every held row fires now; the prompt?=yes ones collapse into ONE controller prompt
         yes=[r for r in held if r["prompt"]=="yes"]; res="toast"
-        if yes: res=prompt_controller("play",f"[play] {len(yes)} automation(s) fired while paused: "+"; ".join(f"{r['id']} {r['instruction']}" for r in yes)+"\n"+RULES,st,dry)
+        if yes: res=prompt_controller("play",f"[play] {len(yes)} automation(s) fired while paused: "+"; ".join(f"{r['id']} {r['instruction']}" for r in yes)+"\n"+rules(),st,dry)
         if yes and res in ("blocked","backlog"):   # (012) 011 #4: controller unreachable → prompt rows stay held and retry next tick (same bookkeeping as fire_auto); toast-only rows still fire
             if st.setdefault("waiting",{}).get("play")!=res: acts.append(f"play: {len(yes)} held prompt row(s) → {res}, retrying each tick"); st["waiting"]["play"]=res
             held=[r for r in held if r not in yes]; yes=[]
@@ -724,6 +732,12 @@ elif cmd=="steer":   # (018) steer <agent> "<text>" → herdr agent prompt + ` �
         f.write(f"[{stamp()}] steer {sid} → {agent} (was {status}): {text[:100]}\n")
         if status=="done": f.write(f"[{stamp()}] steer {sid} after DONE — {agent} already printed DONE; re-launch or resume ({text[:60]})\n"); print(f"⚠ {agent} was done — steer after DONE: re-launch or `controlroom resume {agent}` if you need it to work again")
     print(f"{sid} → {agent} (was {status}) · the tick toasts if no `ACK {sid}` appears in its pane within 10 min")
+elif cmd=="voice-prompt":   # (023) voice-prompt on|off — tell this room's controller (same path as the tick: herdr agent prompt <controller pane>) to start/stop speaking; never counts against the 6/h cap
+    which=args[0] if args else "on"; st=load_state()
+    tgt,status=controller()
+    if not tgt: print("voice: no controller pane found (logs/.controller) — rules not sent; paste them from skills/controlroom/SKILL.md § Voice mode"); sys.exit(0)
+    res=prompt_controller(f"voice-{which}",VOICE_RULES if which=="on" else VOICE_OFF,st,False,cap=False)
+    print(f"voice: {'prompted' if res=='ok' else 'could not prompt ('+res+')'} controller {tgt} (was {status}) — {'speaks a confirmation sentence after its current turn' if which=='on' and res=='ok' else 'stops speaking' if res=='ok' else 'see logs/agents.log'}")
 elif cmd=="event":   # (008) controlroom event <kind> [arg] — see event() above
     if not args: die("usage: controlroom event <flush-requested <pct> | compaction <tokensBefore> | ext-error <msg> | …> [arg]")
     event(args[0],args[1] if len(args)>1 else "",args[2] if len(args)>2 else "ext")   # (012) 3rd arg = source (ext | manual | tick)
@@ -1329,7 +1343,7 @@ def render():
     if m: out+=[linkify(m.group(0).strip()),""]
     FL=os.path.join(SD,"flags")   # (015.7) per-room default flags for every run incl. the launch/land hook — e.g. `--no-landed --agents` on one line
     global args
-    if os.path.exists(FL): args=open(FL).read().split()+args
+    if os.path.exists(FL): args=[t for l in open(FL) if not re.match(r"^\s*[\w-]+:\s",l) for t in l.split()]+args   # (023) `key: value` lines (voice: on) are room settings, not status-page flags
     ALL=["workers","decisions","live","notes","landed","retired"]; SEC=set(ALL)   # (015.7) --sections a,b,c | --no-<section>: which generated sections appear below the preamble (default: all)
     for i,a in enumerate(args):
         if a=="--sections" and i+1<len(args): SEC=set(x.strip() for x in args[i+1].split(",") if x.strip())
@@ -1456,6 +1470,40 @@ sp_hook(){   # (015) after launch/land: republish in the background, 60 s alarm,
 
 # ---- acceptance (018) ----  `controlroom check <brief|agent> [--json]`: a brief's `## Acceptance` ```sh block (one command per line, exit 0 = pass; helpers from bin/controlroom-check-lib),
 # default checks (result exists · `DONE NNN` · `## Deviations` · `read-only:` paths unchanged) and write-scope (`writes:` globs vs `git status --porcelain`). `land` runs it; the tick caches it per agent in .health.json.
+# ---- voice mode (023) ----  `voice: on|off` in docs/status/flags (per room) · voice name in ~/.config/controlroom/voice (global) · TTS by controlroom-speak (next to this script or on PATH)
+voice_flag(){ grep -qE '^voice: *on *$' "$ROOT/docs/status/flags" 2>/dev/null && echo on || echo off; }
+voice_set(){ f="$ROOT/docs/status/flags"; mkdir -p "${f%/*}"; touch "$f"; { grep -vE '^voice:' "$f"; echo "voice: $1"; } > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"; }   # preserves every other line (status-page flags live here too)
+voice_bin(){ d=$(cd "$(dirname "$(readlink "$0" || echo "$0")")" 2>/dev/null && pwd); [ -x "$d/controlroom-speak" ] && echo "$d/controlroom-speak" || command -v controlroom-speak || echo "$(dirname "$0")/controlroom-speak"; }
+voice_platform(){ u=$(uname -s 2>/dev/null); [ "$u" = Darwin ] || { echo "not macOS ($u)"; return; }; command -v afplay >/dev/null 2>&1 && echo ok || echo "no afplay"; }
+voice_cmd(){   # controlroom voice on|off|status|test [--voice <name>]
+  sub=${1:-status}; shift || true; V=""
+  while [ $# -gt 0 ]; do case "$1" in --voice|-v) V=${2:-}; shift 2;; *) echo "usage: controlroom voice on|off|status|test [--voice <name>]"; exit 2;; esac; done
+  SPEAK=$(voice_bin); VF="$HOME/.config/controlroom/voice"; PLAT=$(voice_platform); CACHE=${CONTROLROOM_SPEAK_CACHE:-$HOME/.cache/speak}
+  if [ -n "$V" ]; then case " $("$SPEAK" --voices 2>/dev/null || echo "$V") " in *" $V "*) ;; *) echo "voice: unknown voice '$V' — one of: $("$SPEAK" --voices 2>/dev/null)"; exit 2;; esac; fi
+  case "$sub" in
+    on)
+      [ "$PLAT" = ok ] || { echo "voice on refused: $PLAT (voice mode is Darwin-only; controlroom-speak needs afplay)"; exit 3; }
+      [ -n "$V" ] && printf '%s\n' "$V" > "$VF"; voice_set on; vn=$(cat "$VF" 2>/dev/null || echo onyx)
+      echo "[$(date '+%m-%d %H:%M')] voice on — voice $vn (docs/status/flags)" >> "$LOG"; echo "voice: on · voice: $vn"
+      cr5 voice-prompt on ;;
+    off)
+      voice_set off; echo "[$(date '+%m-%d %H:%M')] voice off (docs/status/flags)" >> "$LOG"; echo "voice: off"
+      [ -n "$V" ] && printf '%s\n' "$V" > "$VF"
+      cr5 voice-prompt off ;;
+    status)
+      [ -n "$V" ] && printf '%s\n' "$V" > "$VF"; vn=$(cat "$VF" 2>/dev/null || echo onyx); key=absent; [ -n "${TTS_API_KEY:-${PI_PROXY_API_KEY:-}}" ] && key=present   # the key itself is never printed
+      n=$(ls "$CACHE"/*.mp3 2>/dev/null | wc -l | tr -d ' '); mb=$(du -sk "$CACHE" 2>/dev/null | awk '{printf "%.1f", $1/1024}'); [ -n "$mb" ] || mb=0
+      echo "voice: $(voice_flag) · voice: $vn · key: $key · cache: $n files, $mb MB · platform: $PLAT" ;;
+    test)
+      [ "$PLAT" = ok ] || { echo "voice test refused: $PLAT"; exit 3; }
+      [ -n "$V" ] && printf '%s\n' "$V" > "$VF"; vn=$(cat "$VF" 2>/dev/null || echo onyx)
+      s="Voice mode test. This is the $vn voice speaking from the control room."
+      out=$("$SPEAK" --debug -v "$vn" "$s" 2>&1 >/dev/null); rc=$?; echo "$out" >&2
+      how=$(printf '%s' "$out" | grep -o 'cache hit\|cache miss' | head -1); echo "[$(date '+%m-%d %H:%M')] voice test — $([ $rc -eq 0 ] && echo ok || echo "FAILED rc=$rc") (voice $vn, ${how:-no chunk}, $(printf '%s' "$out" | grep -c '^speak: chunk') chunk)" >> "$LOG"
+      [ $rc -eq 0 ] && echo "voice test: ok (voice $vn, ${how:-?}) — logged to logs/agents.log" || { echo "voice test: FAILED rc=$rc — $out"; exit $rc; } ;;
+    *) echo "usage: controlroom voice on|off|status|test [--voice <name>]"; exit 2;;
+  esac
+}
 check_py(){ ROOT="$ROOT" SELF="$0" python3 - "$@" <<'PY'
 import os,re,sys,glob,json,subprocess,shutil
 ROOT=os.environ["ROOT"]; SELF=os.path.realpath(os.environ["SELF"]); BR=os.path.join(ROOT,"docs/briefs"); args=sys.argv[1:]; js="--json" in args; pos=[a for a in args if not a.startswith("--")]
@@ -1905,6 +1953,7 @@ for l in reversed(lines):
   check) check_py "$@" ;;   # controlroom check <NNN|brief.md|agent> [--json] [--help] — acceptance block + default checks + write-scope; exit 0/1/2
   steer) cr5 steer "$@" ;;   # controlroom steer <agent> "<text>" — herdr agent prompt + `reply ACK S###`; the tick checks the pane for the ACK within 10 min
   # ---- end acceptance (018) case arms ----
+  voice) voice_cmd "$@" ;;   # (023) controlroom voice on|off|status|test [--voice <name>] — see voice_cmd
   judge) judge_py "$@" ;;   # (019) controlroom judge <NNN|brief|agent> [--model id] [--here] [--json] — LLM grade → results/NNN-judge.md; exit 0 ACCEPT · 1 notes/reject · 3 must: FAIL · 2 none
   *) sed -n '2,/^set -u/{/^set -u/!p;}' "$0" ;;   # help = the header comment block, however long it grows
 esac
