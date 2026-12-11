@@ -6,7 +6,7 @@
 - ~~L004 2026-10-27 **heredoc-eats-stdin** — piping JSON into `python3 - <<EOF` loses stdin to the heredoc — pass data via an env var (or argv)~~ superseded-by L001 ← skills/controlroom/SKILL.md:"loses stdin"
 - L005 2026-10-27 **timebox-local-compute** — a worker sat 26 h on one unbounded call at 98 % CPU while the strip said `working` — briefs must time-box compute and demand partial outputs ← skills/controlroom/SKILL.md:"blocked 26 h"
 - ~~L006 2026-10-27 **hidden-subagents-die** — hidden pi subagents are killed after ~3 min without output — use Herdr panes for read-heavy tasks~~ superseded-by L021 ← README.md:"killed after ~3 minutes"
-- L007 2026-10-27 **toasts-unreliable** — Herdr toasts default to off and are transient; the strip and `logs/agents.log` are the reliable signals ← README.md:"default to *off*"
+- ~~L007 2026-10-27 **toasts-unreliable** — Herdr toasts default to off and are transient; the strip and `logs/agents.log` are the reliable signals~~ superseded-by L033 ← README.md:"default to *off*"
 - ~~L008 2026-10-27 **init-hijacks-caller-pane** — a worker must never run full controlroom init inside a live control room — it renames the caller's agent and splits its pane; use init --memory-only~~ superseded-by L009 ← docs/briefs/results/004-boot-and-memory.md:"init --memory-only"
 - L009 2026-10-27 **worker-never-full-init** — a worker must never run full 'controlroom init' from its own pane — it renames the caller's agent; use init --memory-only / tick-install ← docs/briefs/results/004-boot-and-memory.md
 - ~~L010 2026-10-27 **controller-name-lost** — controller pane can lose its herdr name across Herdr restarts; Boot step should check 'herdr agent list' and re-rename~~ superseded-by D015 ← docs/briefs/results/005-tick-stuck-pause.md
