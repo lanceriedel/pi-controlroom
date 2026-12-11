@@ -70,6 +70,10 @@ command = "controlroom detail"
 
 ---
 
+## Remote VMs and Delta (Shopify-internal)
+
+If a room's repo lives on Delta (`delta.shopify.io`) and its workers run on dev VMs, the VMs can fetch (GCE identity) but not push — a VM has no Mint identity and personal Google logins are blocked there. `controlroom-delta-bridge install` (laptop, macOS) mints a ~15 h Delta token every 30 min via launchd and copies it to every saved Herdr machine (`~/.config/delta/token`, 0600) with a credential helper that falls back to the VM identity for reads. `status` shows token age per VM; `uninstall` removes everything. It is a bridge until Delta grants the VM service account or supports Mint on VMs.
+
 ## Do I need git?
 
 Not for one room on one machine: `controlroom init` works in any folder and everything is plain files (the board, briefs,

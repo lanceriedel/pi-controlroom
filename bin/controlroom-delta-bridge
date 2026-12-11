@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# controlroom-delta-bridge (024) — lets dev VMs push to Delta (delta.shopify.io) while VMs cannot hold a Mint identity.
+#
+#   The laptop mints a Delta token (~15 h life) and copies it to every saved Herdr machine as ~/.config/delta/token (0600);
+#   a credential helper on the VM reads it (Bearer, with its JWT expiry) and falls back to the VM's GCE identity token,
+#   which Delta accepts for READ only. Refresh runs from launchd every 30 min and only copies when the remote token is
+#   older than REFRESH_H hours or missing — the laptop asleep for < 15 h costs nothing; longer gaps pause VM pushes
+#   (fetch keeps working) until the laptop is back. Remove with `controlroom-delta-bridge uninstall` when Delta grants
+#   the VM service account or supports Mint on VMs — this is a bridge, not the destination.
+#
+#   controlroom-delta-bridge run [--force]   one pass over `herdr machine list` (mint → copy where stale → verify)
+#   controlroom-delta-bridge status          per machine: token age/expiry on the VM, helper present, last log line
+#   controlroom-delta-bridge install         launchd io.controlroom.delta-bridge (every 30 min) + one run now
+#   controlroom-delta-bridge uninstall       launchd job removed; VM token files and helper deleted
+#
+# Secrets: the token is never printed; it travels over ssh stdin, never on a command line. Log: ~/.config/controlroom/delta-bridge.log
+set -u
+HOST=delta.shopify.io; REFRESH_H=${CONTROLROOM_DELTA_REFRESH_H:-2}; CFG="$HOME/.config/controlroom"; LOG="$CFG/delta-bridge.log"; LABEL=io.controlroom.delta-bridge
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"; REMOTE_TOKEN='$HOME/.config/delta/token'; REMOTE_HELPER='$HOME/.local/bin/git-credential-delta-file'
+mkdir -p "$CFG"; log(){ echo "[$(date '+%m-%d %H:%M')] $*" >> "$LOG"; echo "$*"; }
+alarm(){ perl -e 'alarm shift; exec @ARGV' -- "$@"; }   # L001: no `timeout` on macOS
+machines(){ herdr machine list 2>/dev/null | awk -F'\t' '$5=="enabled" && $3!="" {print $2"\t"$3}'; }
+
+helper_src(){ cat <<'EOF'
+#!/usr/bin/env bash
+# git-credential-delta-file (controlroom-delta-bridge 024): Bearer for delta.shopify.io from ~/.config/delta/token (copied by the laptop),
+# else this VM's GCE identity token (Delta accepts it for fetch, not push). Needs git >= 2.46 (authtype capability).
+action=${1:-get}; [ "$action" = get ] || exit 0
+while IFS= read -r line; do [ -z "$line" ] && break; case "$line" in host=*) host=${line#host=};; esac; done
+[ "${host:-}" = delta.shopify.io ] || exit 0
+jwt_exp(){ p=$(printf %s "$1" | cut -d. -f2 | tr '_-' '/+'); pad=$(( (4 - ${#p} % 4) % 4 )); i=0; while [ $i -lt $pad ]; do p="$p="; i=$((i+1)); done; printf %s "$p" | base64 -d 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["exp"])' 2>/dev/null; }
+tok=""; f="$HOME/.config/delta/token"
+if [ -s "$f" ]; then t=$(tr -d '[:space:]' < "$f"); e=$(jwt_exp "$t"); if [ -n "$e" ] && [ "$e" -gt $(( $(date +%s) + 120 )) ]; then tok=$t; fi; fi
+if [ -z "$tok" ]; then tok=$(curl -s -m 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https://delta.shopify.io&format=full") || exit 1; e=$(jwt_exp "$tok"); fi
+[ -n "$tok" ] || exit 1
+printf 'capability[]=authtype\nauthtype=Bearer\ncredential=%s\n' "$tok"; [ -n "${e:-}" ] && printf 'password_expiry_utc=%s\n' $((e-60)); echo
+EOF
+}
+
+remote_state(){   # → "age_s exp_s helper(0/1)" or "absent - helper"
+  alarm 20 ssh -n -o ConnectTimeout=8 -o BatchMode=yes "$1" 'f=$HOME/.config/delta/token; h=0; [ -x '"$REMOTE_HELPER"' ] && h=1
+    if [ -s "$f" ]; then age=$(( $(date +%s) - $(stat -c %Y "$f") )); p=$(cut -d. -f2 "$f" | tr "_-" "/+"); pad=$(( (4 - ${#p} % 4) % 4 )); i=0; while [ $i -lt $pad ]; do p="$p="; i=$((i+1)); done; exp=$(printf %s "$p" | base64 -d 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)[\"exp\"])" 2>/dev/null); echo "$age ${exp:-?} $h"; else echo "absent - $h"; fi' 2>/dev/null | grep -v statx | tail -1
+}
+
+push_token(){   # $1 label $2 target; token on stdin
+  alarm 40 ssh -o ConnectTimeout=8 -o BatchMode=yes "$2" 'umask 077; mkdir -p $HOME/.config/delta $HOME/.local/bin; cat > $HOME/.config/delta/token.tmp && mv $HOME/.config/delta/token.tmp $HOME/.config/delta/token && chmod 600 $HOME/.config/delta/token' 2>/dev/null
+}
+install_helper(){   # $1 target
+  helper_src | alarm 40 ssh -o ConnectTimeout=8 -o BatchMode=yes "$1" 'mkdir -p $HOME/.local/bin; cat > '"$REMOTE_HELPER"' && chmod +x '"$REMOTE_HELPER"'
+    G=$(command -v git); for g in $HOME/.dev/userprofile/bin/git $HOME/.nix-profile/bin/git /usr/bin/git; do [ -x "$g" ] && { G=$g; break; }; done
+    $G config --global --unset-all credential.https://delta.shopify.io.helper 2>/dev/null; $G config --global --add credential.https://delta.shopify.io.helper ""; $G config --global --add credential.https://delta.shopify.io.helper '"$REMOTE_HELPER"'; git credential-cache exit 2>/dev/null   # the only helper for delta: Delta'"'"'s installer leaves `cache` + a gcloud helper that answer first with the VM SA (read-only)
+    $G config --global credential.https://delta.shopify.io.usehttppath false; $G config --global http.https://delta.shopify.io/.proactiveAuth auto
+    rm -f $HOME/.local/bin/git-credential-delta-gce; $G --version' 2>/dev/null | grep -v statx | tail -1
+}
+verify_push(){   # $1 target: a dry-run push from any delta clone proves write auth without changing anything
+  alarm 60 ssh -n -o ConnectTimeout=8 -o BatchMode=yes "$1" 'export PATH=$HOME/.dev/userprofile/bin:$HOME/.nix-profile/bin:$PATH; for d in $HOME/src/github.com/*/*/; do u=$(git -C "$d" remote get-url origin 2>/dev/null); case "$u" in *delta.shopify.io*) b=$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null); [ -n "$b" ] && [ "$b" != HEAD ] || continue; if out=$(git -C "$d" push --dry-run origin "$b" 2>&1); then echo "push-auth-ok $(basename $d)"; elif echo "$out" | grep -qi "authentication failed\|sign in required\|not in an allowed domain"; then echo "push-auth-FAIL $(basename $d): $(echo "$out" | grep -m1 -i "remote:\|fatal" | cut -c1-90)"; else echo "push-auth-ok $(basename $d) (dry-run refused for a non-auth reason: $(echo "$out" | grep -m1 -i "rejected\|error" | cut -c1-60))"; fi; exit 0;; esac; done; echo "no delta clone"' 2>/dev/null | grep -v statx | tail -1
+}
+
+run(){
+  local force=0; [ "${1:-}" = --force ] && force=1
+  command -v mint >/dev/null || { log "mint not installed on this laptop — nothing to bridge"; return 1; }
+  local tok; tok=$(alarm 30 mint token "$HOST" 2>/dev/null) || { log "mint token $HOST failed (laptop offline or Mint down)"; return 1; }
+  case "$tok" in ''|*[[:space:]]*) log "mint returned an empty/odd token"; return 1;; esac
+  local any=0
+  while IFS=$'\t' read -r lab tgt; do
+    [ -n "$lab" ] || continue; any=1
+    st=$(remote_state "$tgt"); [ -n "$st" ] || { log "$lab: unreachable"; continue; }
+    set -- $st; age=$1; exp=$2; helper=$3
+    v=$(install_helper "$tgt"); [ "$helper" = 1 ] || log "$lab: helper installed (${v:-git ?})"   # idempotent: re-asserts the helper order every pass
+    if [ $force = 1 ] || [ "$age" = absent ] || [ "$age" -gt $((REFRESH_H*3600)) ]; then
+      if printf '%s\n' "$tok" | push_token "$lab" "$tgt"; then r=$(verify_push "$tgt"); log "$lab: token refreshed (was ${age}s old) · $r"; else log "$lab: token copy FAILED"; fi
+    else log "$lab: token fresh (${age}s old, expires in $(( (exp - $(date +%s)) / 60 )) min) — no copy"; fi
+  done <<< "$(machines)"
+  [ $any = 1 ] || log "no enabled machines in herdr machine list"
+}
+status(){
+  while IFS=$'\t' read -r lab tgt; do [ -n "$lab" ] || continue; st=$(remote_state "$tgt"); set -- ${st:-unreachable - -}; if [ "$1" = absent ] || [ "$1" = unreachable ]; then echo "$lab ($tgt): token $1 · helper ${3:--}"; else echo "$lab ($tgt): token ${1}s old · expires in $(( ($2 - $(date +%s)) / 60 )) min · helper $3"; fi; done <<< "$(machines)"
+  [ -f "$PLIST" ] && echo "launchd: $LABEL every 30 min ($(launchctl list 2>/dev/null | grep -c "$LABEL") loaded)" || echo "launchd: not installed"
+  [ -f "$LOG" ] && { echo "last: $(tail -1 "$LOG")"; }
+}
+install(){
+  mkdir -p "$(dirname "$PLIST")"; local me; me=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>-lc</string><string>'$me' run</string></array>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$CFG/delta-bridge.out</string>
+  <key>StandardErrorPath</key><string>$CFG/delta-bridge.out</string>
+</dict></plist>
+EOF
+  launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1; launchctl bootstrap "gui/$(id -u)" "$PLIST" && log "launchd $LABEL installed (every 30 min; RunAtLoad)"
+}
+uninstall(){
+  launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1; rm -f "$PLIST"
+  while IFS=$'\t' read -r lab tgt; do [ -n "$lab" ] || continue; alarm 20 ssh -n -o ConnectTimeout=8 -o BatchMode=yes "$tgt" 'rm -f $HOME/.config/delta/token '"$REMOTE_HELPER"'; G=$HOME/.dev/userprofile/bin/git; [ -x $G ] || G=git; $G config --global --unset-all credential.https://delta.shopify.io.helper 2>/dev/null; true' >/dev/null 2>&1 && log "$lab: token + helper removed"; done <<< "$(machines)"
+  log "bridge uninstalled"
+}
+case "${1:-status}" in run) run "${2:-}";; status) status;; install) install; run --force;; uninstall) uninstall;; helper) helper_src;; *) sed -n 2,16p "$0"; exit 2;; esac
