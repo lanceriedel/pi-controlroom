@@ -2,7 +2,7 @@
 
 - L001 2026-10-27 **no-timeout-binary** — no `timeout`/`gtimeout` on this Mac; wrap anything that can hang in `perl -e 'alarm N; exec @ARGV' --`; don't brew-install coreutils ← docs/briefs/results/001-mana-install.md#6-gotchas
 - L002 2026-10-27 **caffeinate-pipelines** — laptop sleep kills long jobs and workers' API calls mid-write; run pipelines under `caffeinate -i`, tell workers to save partials early ← README.md:"lost a step to this once"
-- L003 2026-10-27 **frontmatter-quote-colon** — a prompt-template frontmatter value containing `: ` breaks YAML and pi silently skips the template — quote it; `/reload` picks it up ← skills/controlroom/SKILL.md:"must be quoted"
+- ~~L003 2026-10-27 **frontmatter-quote-colon** — a prompt-template frontmatter value containing `: ` breaks YAML and pi silently skips the template — quote it; `/reload` picks it up~~ superseded-by L001 ← skills/controlroom/SKILL.md:"must be quoted"
 - ~~L004 2026-10-27 **heredoc-eats-stdin** — piping JSON into `python3 - <<EOF` loses stdin to the heredoc — pass data via an env var (or argv)~~ superseded-by L001 ← skills/controlroom/SKILL.md:"loses stdin"
 - L005 2026-10-27 **timebox-local-compute** — a worker sat 26 h on one unbounded call at 98 % CPU while the strip said `working` — briefs must time-box compute and demand partial outputs ← skills/controlroom/SKILL.md:"blocked 26 h"
 - ~~L006 2026-10-27 **hidden-subagents-die** — hidden pi subagents are killed after ~3 min without output — use Herdr panes for read-heavy tasks~~ superseded-by L021 ← README.md:"killed after ~3 minutes"
@@ -54,3 +54,4 @@
 - L052 2026-11-25 **pager-reexec-on-save** — the strip pager is a long-lived process: CLI output changes need every room's pager restarted — pager now re-execs itself when its file mtime changes ← bin/controlroom-pager:"re-exec so every room"
 - L053 2026-11-25 **strip-restart-own-room-only** — strip-restart --pane from another room's cwd cd's the pager into the caller's repo — every room showed my room; now refused unless pane is in this WS ← bin/controlroom:"one wrong `strip-restart --pane`"
 - L054 2026-12-04 **partial-result-no-sentinel** — a partial result must not carry the DONE sentinel — the tick lands on it; write DONE NNN only in the final save with Status: DONE ← docs/briefs/results/023-voice-mode.md:"the partial save must never carry the sentinel"
+- L055 2026-12-11 **playground-on-delta** — shopify-playground/* moved to Delta (delta.shopify.io) 2026-12; GitHub copies 404 — remotes → https://delta.shopify.io/<org>/<repo>.git; no GitHub Pages there ← bin/controlroom:"moved there 2026-12"

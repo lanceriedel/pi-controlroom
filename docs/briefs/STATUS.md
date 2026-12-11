@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 
 ## Notes
+- 12-11 — shopify-playground/* moved to Delta: remotes repointed on laptop + dev002 + c4d (fetch works everywhere; dev002/c4d can READ via GCE identity token but not PUSH — VM SA 'not in an allowed domain'; Lance must run delta's install.sh on each VM or grant the SA). CLI (024): BRIEFS/status-page links accept delta.shopify.io; --publish skips gh-pages on non-GitHub hosts. L054.
 - 11-24 12:02 — flush at 75 %: D033 mode-switch-is-a-command, L049 wide-tables-lancedocs-not-gdoc; L042→L047. Next wake A049 12:58 (2h round; drop to daily if idle). Open for Lance: pi-host inputs (017); slide 18 Tobi-workstations words.
 - 11-24 11:30 — Portfolio doc: repo/commits column added; kumo-research redirected by Lance (Phase 2: GNN/relational framework for catalog-quality problems, categorization first) — doc updated, kumo-controller told to un-pause and write the first Phase-2 brief.
 - 11-24 08:01 — Round A047 #1 (Tue): room empty, clean, tick ok. Eight controllers alive now (new: controller-w7 product-knowledge, curated-controller wM). Waiting on Lance: pi-host inputs (017); Tobi-workstations bullet on slide 18.

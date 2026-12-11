@@ -38,7 +38,8 @@ HUMAN=${CONTROLROOM_HUMAN:-YOU}   # name shown in "WAITING ON …"; set CONTROLR
 
 blob_url(){   # (022.1) https://github.com/org/repo/blob/<branch> from CONTROLROOM_REPO_URL or origin; empty when not a GitHub remote
   local u b; u=${CONTROLROOM_REPO_URL:-$(git -C "$ROOT" remote get-url origin 2>/dev/null)}; [ -n "$u" ] || return 0
-  u=$(printf '%s' "$u" | sed -E 's#^git@github\.com:#https://github.com/#; s#^ssh://git@github\.com/#https://github.com/#; s#\.git$##'); case "$u" in https://github.com/*) ;; *) return 0;; esac
+  # (024) hosts: github.com and Shopify's Delta (delta.shopify.io, shopify-playground/* moved there 2026-12) — both serve /blob/<branch>/<path> and /tree/<branch>/<dir>
+  u=$(printf '%s' "$u" | sed -E 's#^git@(github\.com|delta\.shopify\.io):#https://\1/#; s#^ssh://git@(github\.com|delta\.shopify\.io)/#https://\1/#; s#\.git$##'); case "$u" in https://github.com/*|https://delta.shopify.io/*) ;; *) return 0;; esac
   b=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null); [ -n "$b" ] && [ "$b" != HEAD ] || b=master; printf '%s/blob/%s' "$u" "$b"
 }
 note(){ echo "[$(date '+%m-%d %H:%M')] $1 — $2" >> "$LOG"; herdr notification show "$1" --body "$2" --sound "${3:-done}" --position top-right >/dev/null 2>&1; }
@@ -1275,7 +1276,7 @@ def branch(): rc,o,_=sh(["git","rev-parse","--abbrev-ref","HEAD"]); return o if 
 def repo_url():   # → (https://github.com/org/repo or None, org, repo)
     u=os.environ.get("CONTROLROOM_REPO_URL") or sh(["git","remote","get-url","origin"])[1]
     m=re.match(r"(?:git@|https?://)([\w.-]+)[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$",u or "")
-    return (f"https://{m.group(1)}/{m.group(2)}/{m.group(3)}",m.group(2),m.group(3)) if m and "github" in m.group(1) else (None,None,None)
+    return (f"https://{m.group(1)}/{m.group(2)}/{m.group(3)}",m.group(2),m.group(3)) if m and ("github" in m.group(1) or m.group(1)=="delta.shopify.io") else (None,None,None)   # (024) Delta serves the same /blob/ and /tree/ paths
 URL,ORG,REPO=repo_url(); BRANCH=branch(); BASE=f"{URL}/blob/{BRANCH}/" if URL else "../"   # no GitHub remote → relative links (docs/status → repo root)
 def ref(rel): return BASE+rel
 briefs={m.group(1):f for f in sorted(glob.glob(os.path.join(BR,"[0-9][0-9][0-9]-*.md"))) for m in [re.match(r"(\d{3})-",os.path.basename(f))]}
@@ -1398,6 +1399,12 @@ def render():
 def publish_pages():   # (016) preferred path: controlroom-pages pushes latest.{html,md} to the orphan gh-pages branch — no commit in the source branch, no docs/.nojekyll, no master:/docs Pages source
     CP=shutil.which("controlroom-pages") or os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])) if sys.argv[0].endswith("controlroom") else "", "controlroom-pages")
     if not os.access(CP,os.X_OK): return None
+    if URL and "github.com" not in URL:   # (024) Delta (or any non-GitHub host) has no Pages: skip the gh-pages push, run publishers.sh only (lancedocs etc.); say so once per publish
+        n_pub=0
+        if os.path.exists(PUB) and os.access(PUB,os.X_OK):
+            rc2,o2,e2=sh(["bash",PUB],900,env=dict(os.environ,STATUS_MD=MD,STATUS_HTML=HT,ROOT=root,STATUS_URL="")); n_pub=sum(1 for l in o2.splitlines() if l.startswith("published ")); rc2==0 or say(f"publishers.sh rc={rc2}: {(e2 or o2)[-200:]}")
+        line=f"[{now:%Y-%m-%d %H:%M}] status-page ghpages=skipped(no GitHub Pages on {URL.split('/')[2]}) publishers={n_pub}"
+        os.makedirs(os.path.dirname(LOG),exist_ok=True); open(os.path.join(os.path.dirname(LOG),"publish.log"),"a").write(line+"\n"); say(line); sys.exit(0)
     rc,o,e=sh([CP,"push","--repo",root,"--index","latest.html",HT,MD],120); url=""
     for l in (o+"\n"+e).splitlines():
         if l.startswith("http") or "url=http" in l: url=l.split("url=")[-1].strip().replace("//status","/status")
